@@ -84,7 +84,7 @@
     /* ---- cart ---- */
     #cartPanel {
       flex-shrink: 0; background: #fff; border-top: 1px solid var(--border);
-      max-height: 34vh; display: flex; flex-direction: column;
+      max-height: 48vh; display: flex; flex-direction: column;
     }
     #cartList { overflow-y: auto; padding: 4px 10px; }
     .cart-row {
@@ -107,6 +107,25 @@
     }
     #totalRow .label { font-size: 13px; color: var(--muted); }
     #totalRow .amount { font-size: 26px; font-weight: 700; color: var(--green-dark); }
+
+    /* ---- 割引（何回でも押せる） ---- */
+    #discRow { display: flex; gap: 6px; padding: 8px 12px 0; }
+    .disc-btn {
+      flex: 1; position: relative; padding: 10px 2px; border-radius: 8px;
+      border: 1.5px dashed var(--brown); background: #fff; color: var(--brown);
+      font-size: 13px; font-weight: 700;
+    }
+    .disc-btn:active { background: var(--yellow); }
+    .disc-btn.on { background: var(--brown); border-style: solid; color: #fff; }
+    .disc-btn .cnt, .coupon-btn .cnt {
+      position: absolute; top: -8px; right: -4px; min-width: 22px; height: 22px; padding: 0 5px;
+      border-radius: 999px; background: #c0392b; color: #fff; font-size: 12px; font-weight: 700;
+      display: none; align-items: center; justify-content: center;
+    }
+    .disc-btn .cnt.show, .coupon-btn .cnt.show { display: flex; }
+    #discClear { flex: 0 0 56px; border-style: solid; border-color: var(--border); color: var(--muted); }
+    .cart-row.disc .name { color: #c0392b; font-weight: 700; }
+    .cart-row.disc .subtotal { color: #c0392b; }
 
     #payRow { display: flex; gap: 6px; padding: 0 12px 8px; }
     .pay-btn {
@@ -136,9 +155,9 @@
     }
     #customerScreen .cs-original.show { display: block; }
     #customerScreen .cs-amount { font-size: 68px; font-weight: 800; letter-spacing: 1px; }
-    #couponRow { display: flex; gap: 10px; margin-top: 20px; }
+    #couponRow { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 20px; }
     .coupon-btn {
-      padding: 12px 18px; border-radius: 999px; border: 2px solid #fff;
+      position: relative; padding: 12px 18px; border-radius: 999px; border: 2px solid #fff;
       background: transparent; color: #fff; font-size: 15px; font-weight: 600;
     }
     .coupon-btn.active { background: #fff; color: var(--brown); }
@@ -192,6 +211,12 @@
 
     <div id="cartPanel">
       <div id="cartList"><div id="cartEmpty">商品をタップして注文を追加してください</div></div>
+      <div id="discRow">
+        <button class="disc-btn" id="cut50Btn">50円引き<span class="cnt" id="cut50Cnt"></span></button>
+        <button class="disc-btn" id="cut100Btn">100円引き<span class="cnt" id="cut100Cnt"></span></button>
+        <button class="disc-btn" id="pctBtn">10%引き</button>
+        <button class="disc-btn" id="discClear">取消</button>
+      </div>
       <div id="totalRow">
         <span class="label" id="totalLabel">合計</span>
         <span class="amount"><span id="totalAmount">0</span>円</span>
@@ -213,7 +238,8 @@
     <div class="cs-original" id="csOriginal"></div>
     <div class="cs-amount"><span id="csAmount">0</span>円</div>
     <div id="couponRow">
-      <button class="coupon-btn" id="couponFixedBtn">100円引き</button>
+      <button class="coupon-btn" id="couponCut50Btn">50円引き<span class="cnt" id="csCut50Cnt"></span></button>
+      <button class="coupon-btn" id="couponFixedBtn">100円引き<span class="cnt" id="csCut100Cnt"></span></button>
       <button class="coupon-btn" id="couponPercentBtn">10%引き</button>
     </div>
     <div class="cs-items" id="csItems"></div>
@@ -237,7 +263,8 @@
     var channel = '店頭';
     var payMethod = 'cash';
     var activeCategory = '';
-    var discount = null;    // null | 'fixed100' | 'percent10'
+    var cut50 = 0, cut100 = 0; // 50円引き・100円引きを押した回数（何回でも押せる）
+    var pct10 = false;         // 10%引き（1回だけ）
     var pendingOrderId = null; // エラー再送時も同じIDを使うため、注文内容が変わるまで使い回す
     var SETS = [];          // 単価マスタの「セットメニュー」表
     var setsInCart = {};    // セット名 -> 個数
@@ -503,10 +530,50 @@
       return total;
     }
 
+    function hasDiscount() { return !!(cut50 || cut100 || pct10); }
+    function pctValue(total) { return pct10 ? Math.round(total * 0.1) : 0; }
+    function cutValue() { return 50 * cut50 + 100 * cut100; }
+
+    // 割引の合計（10%引き → 50円・100円引きの順。合計より大きくはしない）
     function discountValue(total) {
-      if (discount === 'fixed100') return Math.min(100, total);
-      if (discount === 'percent10') return Math.round(total * 0.1);
-      return 0;
+      return Math.min(total, pctValue(total) + cutValue());
+    }
+
+    // 商品を減らして割引のほうが大きくなったら、100円引きから順に回数を減らす
+    function normalizeCuts() {
+      var room = afterSetTotal() - pctValue(afterSetTotal());
+      while (cutValue() > room && cut100 > 0) cut100--;
+      while (cutValue() > room && cut50 > 0) cut50--;
+    }
+
+    function addCut(amount) {
+      var total = afterSetTotal();
+      if (total - discountValue(total) < amount) { showToast('これ以上は引けません'); return; }
+      if (amount === 50) cut50++; else cut100++;
+      pendingOrderId = null;
+      renderCoupon();
+      renderCart();
+    }
+    function removeCut(amount) {
+      if (amount === 50 && cut50 > 0) cut50--;
+      if (amount === 100 && cut100 > 0) cut100--;
+      pendingOrderId = null;
+      renderCoupon();
+      renderCart();
+    }
+    function togglePct() {
+      if (!pct10 && afterSetTotal() <= 0) { showToast('先に商品を入れてください'); return; }
+      pct10 = !pct10;
+      normalizeCuts();
+      pendingOrderId = null;
+      renderCoupon();
+      renderCart();
+    }
+    function clearDiscounts() {
+      cut50 = 0; cut100 = 0; pct10 = false;
+      pendingOrderId = null;
+      renderCoupon();
+      renderCart();
     }
 
     // セット割引を引いたあとの金額に、クーポンを適用する
@@ -524,20 +591,27 @@
       return cartTotal() - discountedTotal();
     }
 
-    function couponLabel(d) {
-      return d === 'fixed100' ? 'クーポン100円引き' : d === 'percent10' ? 'クーポン10%引き' : '';
+    function couponLabel() {
+      var parts = [];
+      if (pct10) parts.push('10%引き');
+      if (cut50) parts.push('50円引き' + (cut50 > 1 ? '×' + cut50 : ''));
+      if (cut100) parts.push('100円引き' + (cut100 > 1 ? '×' + cut100 : ''));
+      return parts.length ? 'クーポン' + parts.join('・') : '';
     }
 
     // 日報の備考に残す文言
     function orderMemo() {
       var parts = effectiveSets().map(function (e) { return e.set.name + (e.count > 1 ? '×' + e.count : ''); });
-      if (discount) parts.push(couponLabel(discount));
+      if (hasDiscount()) parts.push(couponLabel());
       return parts.join(' / ');
     }
 
     function renderCoupon() {
-      document.getElementById('couponFixedBtn').className = 'coupon-btn' + (discount === 'fixed100' ? ' active' : '');
-      document.getElementById('couponPercentBtn').className = 'coupon-btn' + (discount === 'percent10' ? ' active' : '');
+      document.getElementById('couponCut50Btn').className = 'coupon-btn' + (cut50 ? ' active' : '');
+      document.getElementById('couponFixedBtn').className = 'coupon-btn' + (cut100 ? ' active' : '');
+      document.getElementById('couponPercentBtn').className = 'coupon-btn' + (pct10 ? ' active' : '');
+      setCnt('csCut50Cnt', cut50);
+      setCnt('csCut100Cnt', cut100);
       var total = cartTotal();
       var disc = discountedTotal();
       document.getElementById('csAmount').textContent = yen(disc);
@@ -585,14 +659,43 @@
           list.appendChild(srow);
         });
       }
-      if (names.length === 0) { discount = null; setsInCart = {}; }
+      if (names.length === 0) { cut50 = 0; cut100 = 0; pct10 = false; setsInCart = {}; }
+      normalizeCuts();
+      if (names.length) {
+        var base = afterSetTotal();
+        var discRows = [];
+        if (pct10) discRows.push({ label: '10%引き', qty: '', amount: pctValue(base), rm: function () { togglePct(); } });
+        if (cut50) discRows.push({ label: '50円引き', qty: '×' + cut50, amount: 50 * cut50, rm: function () { removeCut(50); } });
+        if (cut100) discRows.push({ label: '100円引き', qty: '×' + cut100, amount: 100 * cut100, rm: function () { removeCut(100); } });
+        discRows.forEach(function (d) {
+          var drow = document.createElement('div');
+          drow.className = 'cart-row disc';
+          drow.innerHTML =
+            '<span class="name">' + d.label + '</span>' +
+            '<span class="qtybox"><span>' + d.qty + '</span><button data-act="rm">−</button></span>' +
+            '<span class="subtotal">−' + yen(d.amount) + '円</span>';
+          drow.querySelector('[data-act="rm"]').onclick = d.rm;
+          list.appendChild(drow);
+        });
+      }
+      setCnt('cut50Cnt', cut50);
+      setCnt('cut100Cnt', cut100);
+      document.getElementById('cut50Btn').className = 'disc-btn' + (cut50 ? ' on' : '');
+      document.getElementById('cut100Btn').className = 'disc-btn' + (cut100 ? ' on' : '');
+      document.getElementById('pctBtn').className = 'disc-btn' + (pct10 ? ' on' : '');
       var total = discountedTotal();
       document.getElementById('totalAmount').textContent = yen(total);
       var labelParts = effectiveSets().length ? 'セット割引' : '';
-      document.getElementById('totalLabel').textContent = (discount || labelParts)
-        ? '合計（' + [labelParts, discount ? couponLabel(discount) : ''].filter(function (x) { return x; }).join('+') + '）'
+      document.getElementById('totalLabel').textContent = (hasDiscount() || labelParts)
+        ? '合計（' + [labelParts, hasDiscount() ? couponLabel() : ''].filter(function (x) { return x; }).join('+') + '）'
         : '合計';
       document.getElementById('confirmBtn').disabled = (names.length === 0);
+    }
+
+    function setCnt(id, n) {
+      var el = document.getElementById(id);
+      el.textContent = n ? String(n) : '';
+      el.className = 'cnt' + (n ? ' show' : '');
     }
 
     function setChannel(ch) {
@@ -637,18 +740,14 @@
     document.getElementById('csCloseBtn').onclick = function () {
       document.getElementById('customerScreen').classList.remove('show');
     };
-    document.getElementById('couponFixedBtn').onclick = function () {
-      discount = discount === 'fixed100' ? null : 'fixed100';
-      pendingOrderId = null;
-      renderCoupon();
-      renderCart();
-    };
-    document.getElementById('couponPercentBtn').onclick = function () {
-      discount = discount === 'percent10' ? null : 'percent10';
-      pendingOrderId = null;
-      renderCoupon();
-      renderCart();
-    };
+    // 割引のボタン（会計の画面とお客様の画面のどちらからでも押せる）
+    document.getElementById('cut50Btn').onclick = function () { addCut(50); };
+    document.getElementById('cut100Btn').onclick = function () { addCut(100); };
+    document.getElementById('pctBtn').onclick = togglePct;
+    document.getElementById('discClear').onclick = clearDiscounts;
+    document.getElementById('couponCut50Btn').onclick = function () { addCut(50); };
+    document.getElementById('couponFixedBtn').onclick = function () { addCut(100); };
+    document.getElementById('couponPercentBtn').onclick = togglePct;
 
     document.getElementById('confirmBtn').onclick = function () {
       var names = Object.keys(cart);
@@ -674,7 +773,7 @@
       showToast('登録しました（合計 ' + yen(total) + '円）');
       cart = {};
       setsInCart = {};
-      discount = null;
+      cut50 = 0; cut100 = 0; pct10 = false;
       pendingOrderId = null;
       renderGrid();
       renderCart();
